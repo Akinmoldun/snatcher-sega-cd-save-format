@@ -125,23 +125,109 @@ def pack(obj, path):
         f.write(out)
 
 
+def _read_internal(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if len(raw) != TOTAL_SIZE:
+        raise ValueError(f"{path}: expected {TOTAL_SIZE} bytes, got {len(raw)}")
+    return raw[:INTERNAL_SIZE]
+
+
+def diff_saves(path_a, path_b):
+    a = _read_internal(path_a)
+    b = _read_internal(path_b)
+    lines = [f"diff: {path_a} vs {path_b}"]
+    changed_sectors = 0
+    changed_bytes = 0
+    for i in range(SECTORS):
+        off = i * SECTOR_SIZE
+        ca = a[off:off + SECTOR_SIZE]
+        cb = b[off:off + SECTOR_SIZE]
+        if ca != cb:
+            n_diff = sum(x != y for x, y in zip(ca, cb))
+            changed_sectors += 1
+            changed_bytes += n_diff
+            pct = (n_diff / SECTOR_SIZE) * 100
+            lines.append(
+                f"  sector {i:3d} (0x{off:04x}): {n_diff:2d}/{SECTOR_SIZE} bytes changed ({pct:5.1f}%)"
+            )
+    if changed_sectors == 0:
+        lines.append("  identical (0 bytes changed)")
+    else:
+        total_pct = (changed_bytes / INTERNAL_SIZE) * 100
+        lines.append(
+            f"total: {changed_sectors}/{SECTORS} sectors changed, "
+            f"{changed_bytes}/{INTERNAL_SIZE} bytes ({total_pct:.1f}%)"
+        )
+    return "\n".join(lines)
+
+
+def hexdump_game_state(path, width=16):
+    internal = _read_internal(path)
+    blob = internal[DATA_OFFSET:DATA_END]
+    lines = [
+        f"game state hex dump: {path} (0x{DATA_OFFSET:04x}..0x{DATA_END:04x}, {len(blob)} bytes)"
+    ]
+    for rel in range(0, len(blob), width):
+        chunk = blob[rel:rel + width]
+        hex_part = " ".join(f"{b:02x}" for b in chunk)
+        hex_left = " ".join(f"{b:02x}" for b in chunk[:8])
+        hex_right = " ".join(f"{b:02x}" for b in chunk[8:])
+        if len(chunk) > 8:
+            hex_part = f"{hex_left}  {hex_right}"
+        lines.append(f"  0x{DATA_OFFSET + rel:04x}: {hex_part:<{width * 3}}  |{_ascii(chunk)}|")
+    return "\n".join(lines)
+
+
+USAGE = (
+    "usage:\n"
+    "  snatcher.py parse <in.brm> <out.json>\n"
+    "  snatcher.py pack <in.json> <out.brm>\n"
+    "  snatcher.py diff <a.brm> <b.brm>\n"
+    "  snatcher.py hexdump <in.brm> [out.txt]"
+)
+
+
 def main():
-    if len(sys.argv) < 4:
-        print("usage: snatcher.py parse <in.brm> <out.json>  |  snatcher.py pack <in.json> <out.brm>")
+    if len(sys.argv) < 2:
+        print(USAGE)
         sys.exit(1)
     cmd = sys.argv[1]
     if cmd == "parse":
+        if len(sys.argv) < 4:
+            print(USAGE)
+            sys.exit(1)
         obj = parse(sys.argv[2])
         with open(sys.argv[3], "w") as f:
             json.dump(obj, f, indent=1)
         print("parsed", sys.argv[2], "->", sys.argv[3])
     elif cmd == "pack":
+        if len(sys.argv) < 4:
+            print(USAGE)
+            sys.exit(1)
         with open(sys.argv[2]) as f:
             obj = json.load(f)
         pack(obj, sys.argv[3])
         print("packed", sys.argv[2], "->", sys.argv[3])
+    elif cmd == "diff":
+        if len(sys.argv) < 4:
+            print(USAGE)
+            sys.exit(1)
+        print(diff_saves(sys.argv[2], sys.argv[3]))
+    elif cmd == "hexdump":
+        if len(sys.argv) < 3:
+            print(USAGE)
+            sys.exit(1)
+        dump = hexdump_game_state(sys.argv[2])
+        if len(sys.argv) >= 4:
+            with open(sys.argv[3], "w") as f:
+                f.write(dump + "\n")
+            print("dumped", sys.argv[2], "->", sys.argv[3])
+        else:
+            print(dump)
     else:
         print("unknown command", cmd)
+        print(USAGE)
         sys.exit(1)
 
 
