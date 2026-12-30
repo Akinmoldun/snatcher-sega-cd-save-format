@@ -9,7 +9,8 @@ BASE = "samples/snatcher"
 
 
 def load_region():
-    data = open(f"{BASE}/SNATCHER.brm.act1", "rb").read()[:8192]
+    with open(f"{BASE}/SNATCHER.brm.act1", "rb") as f:
+        data = f.read(8192)
     return list(data[0x0080:0x0dc0])
 
 

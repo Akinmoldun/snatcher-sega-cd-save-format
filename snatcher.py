@@ -7,8 +7,8 @@ File layout (73728 bytes total = 9 x 8192):
   - Internal RAM = 128 sectors of 64 bytes.
   - Sector 0 (0x0000): empty.
   - Sector 1 (0x0040): save header (4-byte seed + 60 bytes).
-  - Sectors 2..54 (0x0080..0x0dbf): save data, a custom compressed blob
-    (control byte 0x03, ~4.06 bits/byte entropy). Not plain fields.
+  - Sectors 2..54 (0x0080..0x0dbf): save data, raw (uncompressed) game state
+    (~4.03 bits/byte entropy). Not plain named fields.
   - Sectors 55..126 (0x0dc0..0x1fbf): empty padding.
   - Sector 127 (0x1fc0): volume labels ("SEGA_CD_ROM", "RAM_CARTRIDGE___").
 
@@ -58,9 +58,11 @@ def parse(path):
     cl_pos = vol.find(b"RAM_CARTRIDGE")
     volume_fields = [
         {"name": "internal_label", "type": "string", "offset": il_pos,
-         "length": 11, "value": "SEGA_CD_ROM"},
+         "length": 11 if il_pos >= 0 else 0,
+         "value": vol[il_pos:il_pos + 11].decode("ascii") if il_pos >= 0 else None},
         {"name": "cartridge_label", "type": "string", "offset": cl_pos,
-         "length": 16, "value": "RAM_CARTRIDGE___"},
+         "length": 16 if cl_pos >= 0 else 0,
+         "value": vol[cl_pos:cl_pos + 16].decode("ascii") if cl_pos >= 0 else None},
     ]
 
     header = internal[HEADER_OFFSET:HEADER_OFFSET + SECTOR_SIZE]
@@ -111,17 +113,20 @@ def parse(path):
 def pack(obj, path):
     out = bytearray(TOTAL_SIZE)
     for s in obj["sectors"]:
-        off = s["index"] * SECTOR_SIZE
+        idx = s["index"]
+        if not isinstance(idx, int) or not (0 <= idx < SECTORS):
+            raise ValueError(f"sector index out of range: {idx}")
+        off = idx * SECTOR_SIZE
         chunk = bytes.fromhex(s["hex"])
         if len(chunk) != SECTOR_SIZE:
-            raise ValueError(f"sector {s['index']}: expected {SECTOR_SIZE} bytes, got {len(chunk)}")
+            raise ValueError(f"sector {idx}: expected {SECTOR_SIZE} bytes, got {len(chunk)}")
         out[off:off + SECTOR_SIZE] = chunk
     with open(path, "wb") as f:
         f.write(out)
 
 
 def main():
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 4:
         print("usage: snatcher.py parse <in.brm> <out.json>  |  snatcher.py pack <in.json> <out.brm>")
         sys.exit(1)
     cmd = sys.argv[1]

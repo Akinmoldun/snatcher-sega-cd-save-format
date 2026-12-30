@@ -66,8 +66,7 @@ class TestRoundTrip(unittest.TestCase):
         os.makedirs("/tmp/scratchpad", exist_ok=True)
         with open(bad, "wb") as f:
             f.write(b"\x00" * 100)
-        import subprocess as sp
-        result = sp.run(
+        result = subprocess.run(
             [sys.executable, os.path.join(BASE, "snatcher.py"), "parse", bad,
              os.path.join("/tmp/scratchpad", "bad.json")],
             capture_output=True,

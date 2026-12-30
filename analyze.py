@@ -2,7 +2,8 @@
 """Analyze the four Snatcher samples: which 64-byte sectors vary, and the
 byte-level changed regions between pairs. Writes a report to stdout.
 """
-import os, json
+import collections
+import math
 
 BASE = "samples/snatcher"
 NAMES = ["act1", "act2", "act3", "best"]
@@ -13,7 +14,8 @@ NSEC = INTERNAL // SECTOR  # 128
 
 
 def load(n):
-    data = open(FILES[n], "rb").read()[:INTERNAL]
+    with open(FILES[n], "rb") as f:
+        data = f.read(INTERNAL)
     assert len(data) == INTERNAL
     return data
 
@@ -58,11 +60,21 @@ def main():
         total = sum(d[2] for d in diffs)
         print(f"=== act1 vs {other}: {len(diffs)} changed regions, {total} bytes ===")
         # histogram of region sizes
-        from collections import Counter
-        sizes = Counter()
+        sizes = collections.Counter()
         for s, e, l in diffs:
-            bucket = 1 if l == 1 else (2 if l == 2 else (4 if l <= 4 else (8 if l <= 8 else 16)))
-            sizes[f"{'1' if l==1 else '2' if l==2 else '<=4' if l<=4 else '<=8' if l<=8 else '<=16' if l<=16 else '>16'}"] += 1
+            if l == 1:
+                bucket = "1"
+            elif l == 2:
+                bucket = "2"
+            elif l <= 4:
+                bucket = "<=4"
+            elif l <= 8:
+                bucket = "<=8"
+            elif l <= 16:
+                bucket = "<=16"
+            else:
+                bucket = ">16"
+            sizes[bucket] += 1
         print("  region size buckets:", dict(sizes))
     print()
 
@@ -89,15 +101,14 @@ def main():
 
     # --- compression / encoding analysis
     print("=== ENCODING ANALYSIS ===")
-    import collections, math
     region = D["act1"][0x0080:0x0dc0]
     c = collections.Counter(region)
     ent = -sum((v / len(region)) * math.log2(v / len(region)) for v in c.values() if v > 0)
     print(f"save-data region 0x0080..0x0dc0: {len(region)} bytes, entropy {ent:.3f} bits/byte")
     print(f"distinct byte values: {len(c)}, top: {c.most_common(5)}")
-    print(f"0x03 share: {c.get(3,0)/len(region):.1%} (likely a control byte)")
-    print("conclusion: inner game-state bytes are a custom compressed/encoded blob,")
-    print("not plain fields; byte-level field mapping needs the decompressor.")
+    print(f"0x03 share: {c.get(3,0)/len(region):.1%}")
+    print("conclusion: tested compression probes failed (see compression_test.py);")
+    print("treated as raw game-state bytes.")
     print()
 
     # --- sector classification
@@ -114,8 +125,8 @@ def main():
         elif 2 <= i <= 54:
             kind = "raw_game_state"
         else:
-            kind = "empty_padding"
-        if kind != "empty" and kind != "empty_padding":
+            kind = "other_nonzero"
+        if kind != "empty":
             print(f"  sector {i:3d} (0x{off:04x}): {kind}")
 
 
