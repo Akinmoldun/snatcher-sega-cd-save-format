@@ -37,84 +37,99 @@ snapshots of game state at known points (start of act 1..3, "best of").
 
 ## 4. Structure
 
-The internal 8192 bytes split into 128 sectors of 64 bytes. Sector 127
-(offset 0x1fc0) is the volume-label sector. Sectors 0..54 (0x0000..0x0dc0)
-hold the Snatcher save data; sectors 55..126 are empty (all zero).
+The internal 8192 bytes split into 128 sectors of 64 bytes:
 
-## 5. Mapping fields by diffing
+- Sector `0` (`0x0000`): all zero.
+- Sectors `1..56` (`0x0040..0x0e3f`): **4 save slots × 14 sectors (896 bytes each)**:
+  - Slot 1: sectors `1..14` (`0x0040..0x03bf`)
+  - Slot 2: sectors `15..28` (`0x03c0..0x073f`)
+  - Slot 3: sectors `29..42` (`0x0740..0x0abf`)
+  - Slot 4: sectors `43..56` (`0x0ac0..0x0e3f`)
+- Sectors `57..124` (`0x0e40..0x1f3f`): all zero across all four samples.
+- Sectors `125..126` (`0x1f40..0x1fbf`): non-zero, varying across samples (located directly below the volume label).
+- Sector `127` (`0x1fc0`): Sega CD volume-label sector.
 
-Diffing the four samples byte-by-byte shows 45 of 128 sectors vary. A closer
-look at the change density per sector shows that most of those sectors are
-70-98% different between act1 and act2. The game-state region (0x0080..0x0dc0,
-3392 bytes) has 4.03 bits/byte entropy and 0x03 makes up 23.7% of its bytes.
+*(An earlier draft treated sectors `55..126` as empty padding; checking all four samples showed `55..56` finish Slot 4 and `125..126` are non-zero.)*
 
-I suspected compression (0x03 as a control byte) and tested three schemes
-(RLE count/value, marker + 3 literals, repeat-prev). None produced a clean
-length or recognizable output (see `compression_test.py`). Run-length analysis
-shows 2139 runs, mostly 1-3 bytes long, with 0x00 at 38% and 0x03 at 24%.
-This looks like raw tile/map data with a small alphabet, not a compressed
-stream. 0x03 is a common tile value, not a control byte.
+## 5. Mapping fields and ruling out noise
 
-So the inner game-state bytes are raw game state (likely screen/map data), not
-mappable named fields. The parser classifies each sector by type instead of
-inventing field names: empty, header (4-byte seed + 60 bytes),
-compressed_blob (kept as the type name for compatibility, but it is raw),
-empty_padding, volume_label.
+### Determinism / noise check
+Parsing and repacking `SNATCHER.brm.act1` twice in sequence (`parse -> pack -> parse -> pack`) produces byte-identical `.brm` files and identical JSON, ruling out parser/packer nondeterminism. All 45 varying sectors come from the original save files themselves.
 
-The composite file `best` reuses sub-regions from `act1`/`act2`/`act3`
-(sectors 44, 25, 35-39), confirming the layout is fixed and sectors can be
-swapped between save slots.
+### Compression probes (dead end)
+The game-state region (`0x0080..0x0dc0`, 3392 bytes) has 4.03 bits/byte entropy and `0x03` accounts for 23.7% of bytes. Three simple `0x03`-based compression probes (`compression_test.py`: RLE count/value, marker + 3 literals, repeat-prev x3) all failed to yield a clean length or recognizable output, so the parser treats those bytes as raw game state rather than inventing field names.
+
+### Strong structural proof: 14-sector slot stride
+Two independent checks confirm the fixed 4 × 14-sector layout without needing the emulator:
+
+1. **Repeated +14 sector strides within every file**: Identical non-baseline 64-byte sectors repeat at exact multiples of 14 across slots (e.g., `act1`: `[5, 19]`, `[20, 34, 48]`, `[40, 54]`; `act2`: `[25, 39, 53]`, `[32, 46]`, `[33, 47]`, `[34, 48]`; `act3`: `[4, 18, 32, 46]`, `[33, 47]`, `[34, 48]`; `best`: `[2, 16]`, `[18, 32]`).
+2. **`act3` Slot 3 vs Slot 4 (`Readme.txt`: "last save" x2)**: Comparing sectors `29..42` against `43..56` shows **12 of 14 sectors (`slot+2..slot+13`, 768/896 bytes) are byte-identical**. Only `slot+0` and `slot+1` differ (43 and 47 bytes), showing the first two sectors of a slot carry per-save changing data even at the same story point.
+
+### Shared baseline sector and equivalence classes
+A single 64-byte baseline pattern (starting `0000000000000000 030303 0000 030303...`, 27 non-zero bytes) appears at `slot+2`, `slot+12`, and `slot+13` in every slot of every file (`3, 13, 14, 17, 26, 27, 28, 31, 41, 42, 45, 55, 56`) plus unused regions inside individual slots.
+
+Grouping all 45 variable sectors by equality pattern across `(act1, act2, act3, best)`:
+
+- `ABCD` (all distinct): 25 sectors — `[1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18, 19, 20, 21, 29, 30, 33, 34, 43, 47, 48, 49, 50, 51]`
+- `ABCC` (`act3 == best`): 5 sectors — `[35, 36, 37, 38, 39]` (all equal to the baseline `sec3` pattern, not copied story bytes)
+- `ABBC` (`act2 == act3`): 4 sectors — `[32, 46, 54, 125]`
+- `ABAC` (`act1 == act3`): 3 sectors — `[12, 22, 24]`
+- `AAAB` (`best` differs): 2 sectors — `[23, 126]`
+- `ABAA` (`act2` differs): 2 sectors — `[52, 53]`
+- `ABBB` (`act1` differs): 2 sectors — `[2, 40]`
+- `ABAB` (`act1 == act3`, `act2 == best`): 1 sector — `[25]`
+- `ABCA` (`act1 == best`): 1 sector — `[44]`
+
+Pairwise diffs across the 8192-byte internal RAM range from 36 sectors / 1862 bytes (`act3` vs `best`) to 43 sectors / 2201 bytes (`act1` vs `act2`).
+
+An earlier note claimed `best` directly reused story sectors from `act1`/`act2`/`act3`; checking against the baseline pattern shows most overlaps (`35..39`, `52..53`, `40`) are shared baseline sectors, and full 14-sector slot comparisons against matching `Readme.txt` descriptions (`best` slot 2 vs `act2` slot 1, etc.) still differ by 455–588/896 bytes. That means while the 4 × 14-sector container layout is solid, mapping individual plot-point fields requires live emulator testing.
 
 ## 6. Endianness, checksums, padding
 
 No trailing checksum or CRC was found in the file: the last sector is the volume
-label, and the bytes after the save data are all zero. The backup-RAM container
-itself has no checksum field. Values appear to be stored little-endian where
+label, and sectors `57..124` plus the 64 KB cartridge tail are all zero. The backup-RAM
+container itself has no checksum field. Values appear to be stored little-endian where
 multi-byte, but most fields are single-byte, so endianness could not be
 confirmed without the original program.
 
-## 7. Parser
+## 7. Parser and inspection CLI
 
-`snatcher.py parse <in.brm> <out.json>` reads the file and writes a structured
-JSON document with typed regions:
-- `empty_prefix` (64 bytes, all zero)
-- `save_header` (64 bytes): a 4-byte seed (emitted as uint32, little and big
-  endian) plus 60 bytes of header body
-- `save_data` (3392 bytes): the compressed game-state blob
-- `empty_padding` (4608 bytes, all zero)
-- `volume_label` (64 bytes): `internal_label` ("SEGA_CD_ROM") and
-  `cartridge_label` ("RAM_CARTRIDGE___")
+`snatcher.py` provides four commands:
 
-The raw 128 sectors are also kept in the JSON so the packer can round-trip.
+- `snatcher.py parse <in.brm> <out.json>` writes a structured JSON document with typed regions (`empty_prefix`, `save_header`, `save_data`, `empty_padding`, `volume_label`) plus all 128 raw sectors so the packer can round-trip.
+- `snatcher.py pack <in.json> <out.brm>` rebuilds the exact 73728-byte image from the JSON.
+- `snatcher.py diff <a.brm> <b.brm>` compares two saves sector by sector and prints changed offsets, byte counts, and percentages.
+- `snatcher.py hexdump <in.brm> [out.txt]` prints (or writes) a hex + ASCII dump of the game-state region (`0x0080..0x0dc0`).
 
 ## 8. Packer (inverse)
 
 `snatcher.py pack <in.json> <out.brm>` rebuilds the exact byte stream from the
-JSON, including the volume-label sector and zero padding.
+JSON, validating sector indices and lengths and preserving zero padding and the
+volume-label sector.
 
 ## 9. Verification
 
-`roundtrip.py` parses and repacks all four samples and compares bytes to the
-originals — all four pass (byte-identical). This proves the parser/packer pair
-is internally consistent. I could not load the result back into the original
-program or an emulator (no Sega CD emulator is available in this environment),
-so the "accepted by the original program" check from the roadmap could not be
-performed; round-trip byte equality is the available proof.
+`test_roundtrip.py` parses and repacks all four samples and asserts byte-for-byte
+equality against the originals, checks the expected parsed regions, and verifies
+that truncated input files fail validation. All tests pass. This proves the
+parser/packer pair is lossless and deterministic. It does **not** prove the
+modified output is accepted by the game—no Sega CD emulator or game disc is
+available in this environment, so live emulator testing remains the final check.
 
 ## 10. Limitations / what tripped me up
 
-- The inner game-state bytes are raw game state (likely screen/map data), not
-  named fields. Field-level naming would need the game running or a spec.
-- The 0x03 control-byte hypothesis was wrong; documented in
-  `compression_test.py`.
-- The Sega CD backup-RAM container format itself is documented (volume labels
-  at 0x1fc0), so the real "mystery" here is the Snatcher save-slot layout,
-  not the container.
-- Endianness of the 4-byte header seed could not be confirmed (no emulator).
+- The inner save-slot bytes have not yet been decoded into named story/progress fields; field-level naming needs the game running in an emulator or a format spec.
+- The `0x03` control-byte compression hypothesis failed; documented in `compression_test.py`.
+- `slot+0` and `slot+1` differ even between `act3`'s two "last save" slots, and `best` does not share exact slot bytes with matching points in `act2`/`act3` — so per-slot header/encoding details are still open.
+- Sectors `125` and `126` (directly below the volume label) are non-zero and vary across saves, and sectors `55..56` belong to Slot 4 rather than empty padding.
+- The Sega CD backup-RAM container format itself is documented (volume labels at `0x1fc0`), so the real mystery is the internal Snatcher slot layout.
+- Endianness of the 4-byte header seed could not be confirmed without an emulator.
 
 ## Files
 
-- `snatcher.py` — parser + packer (CLI).
-- `analyze.py` — diff analysis across the four samples.
-- `roundtrip.py` — round-trip verification.
-- `samples/snatcher/` — the four input saves.
+- `snatcher.py` — parser, packer, sector diff, and game-state hex dump CLI.
+- `analyze.py` — sector variability, pairwise diff, `'best'` reuse, and entropy report across the four samples.
+- `compression_test.py` — probes testing (and rejecting) three `0x03`-based compression hypotheses.
+- `extract_labels.py` — extracts Sega CD volume-label fields from sector 127 into readable text.
+- `test_roundtrip.py` — unit tests covering byte-identical round-tripping on all four samples, region checks, and input size validation.
+- `samples/snatcher/` — the four Snatcher `.brm` input saves, original `Readme.txt`, and `snatcher-save.frm`.
